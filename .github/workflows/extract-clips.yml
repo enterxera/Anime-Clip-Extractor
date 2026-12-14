@@ -13,7 +13,7 @@ on:
         default: "badass moments, epic fights, and best reactions"
         type: string
       pack_name:
-        description: "Output Artifact Name (e.g. Black_Clover_S2_Ep11_Clips)"
+        description: "Output Artifact Name (e.g. Dragon_Ball_Super_Beerus_Ep10)"
         required: false
         default: "Anime_Edit_Clips"
         type: string
@@ -41,6 +41,18 @@ jobs:
     steps:
       - name: Checkout Repo
         uses: actions/checkout@v4
+
+      - name: Sanitize Artifact Name
+        id: meta
+        env:
+          RAW_NAME: ${{ inputs.pack_name }}
+        run: |
+          SAFE_NAME=$(printf '%s' "$RAW_NAME" | sed -E 's/[^A-Za-z0-9._ -]+/_/g; s/[[:space:]]+/_/g; s/_+/_/g; s/^_+|_+$//g')
+          if [ -z "$SAFE_NAME" ]; then
+            SAFE_NAME="Anime_Edit_Clips"
+          fi
+          echo "safe_name=$SAFE_NAME" >> "$GITHUB_OUTPUT"
+          echo "Artifact name: $SAFE_NAME"
 
       - name: Install FFmpeg & aria2
         run: |
@@ -87,6 +99,6 @@ jobs:
       - name: Upload Clean Clips Pack Artifact
         uses: actions/upload-artifact@v4
         with:
-          name: ${{ inputs.pack_name }}
+          name: ${{ steps.meta.outputs.safe_name }}
           path: /tmp/clips_out
           retention-days: 7
