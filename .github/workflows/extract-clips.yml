@@ -1,4 +1,4 @@
-name: Extract Clean Anime Clips & Auto 9:16 Shorts
+name: Extract Clean Anime Clips (AI Theme)
 
 on:
   workflow_dispatch:
@@ -7,80 +7,63 @@ on:
         description: "Nyaa / SubsPlease Magnet Link or Direct .torrent / .mkv URL"
         required: true
         type: string
-      output_mode:
-        description: "Choose Mode: Clips Pack only, Auto 9:16 Short only, or Both"
-        required: true
-        type: choice
-        default: "both"
-        options:
-          - "clips_only"
-          - "auto_short_only"
-          - "both"
       theme:
-        description: "Type ANY theme (e.g. 'badass fights & transformations', 'comedy moments', 'emotional climax')"
+        description: "Type ANY theme you want (e.g. 'comedy funny moments', 'badass fight + power-up', 'sad romance', 'super hype plot twists')"
         required: true
         default: "badass moments, epic fights, and best reactions"
         type: string
       pack_name:
-        description: "Output Name (e.g. Dragon_Ball_Super_Beerus_Ep10)"
+        description: "Output Pack Name (e.g. Dragon_Ball_Super_Beerus_Ep10)"
         required: false
-        default: "Anime_Edit_Pack"
-        type: string
-      ncs_track:
-        description: "Optional NCS filename keyword from ncs_tracks/ (blank = random NCS track)"
-        required: false
-        default: ""
+        default: "Anime_Edit_Clips"
         type: string
       max_clips:
-        description: "Number of clips for Clips Pack mode (default 14)"
+        description: "Number of clips to extract (default 14)"
         required: false
         default: "14"
         type: string
       clip_dur:
-        description: "Default seconds per clip for Clips Pack mode (default 5.5)"
+        description: "Default seconds per clip (default 5.5)"
         required: false
         default: "5.5"
         type: string
       custom_times:
-        description: "Optional exact timestamps to always include in Clips Pack (e.g. 04:15, 11:30)"
+        description: "Optional exact timestamps to always include (e.g. 04:15, 11:30)"
         required: false
         default: ""
         type: string
 
 jobs:
-  run-pipeline:
+  extract-clips:
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 25
 
     steps:
       - name: Checkout Repo
         uses: actions/checkout@v4
 
-      - name: Sanitize Output Name
+      - name: Sanitize Pack Name
         id: meta
         env:
           RAW_NAME: ${{ inputs.pack_name }}
         run: |
           SAFE_NAME=$(printf '%s' "$RAW_NAME" | sed -E 's/[^A-Za-z0-9._ -]+/_/g; s/[[:space:]]+/_/g; s/_+/_/g; s/^_+|_+$//g')
           if [ -z "$SAFE_NAME" ]; then
-            SAFE_NAME="Anime_Edit_Pack"
+            SAFE_NAME="Anime_Edit_Clips"
           fi
           echo "safe_name=$SAFE_NAME" >> "$GITHUB_OUTPUT"
-          echo "Mode: ${{ inputs.output_mode }} | Name: $SAFE_NAME"
+          echo "Pack name: $SAFE_NAME"
 
-      - name: Install FFmpeg, aria2 & Python Packages
+      - name: Install FFmpeg & aria2
         run: |
           sudo apt-get update -qq
           sudo apt-get install -y -qq ffmpeg aria2
-          if [ "${{ inputs.output_mode }}" != "clips_only" ]; then
-            pip install -q pillow librosa soundfile numpy
-          fi
 
       - name: Download Episode via aria2c
         env:
           SRC_URL: ${{ inputs.magnet_or_url }}
         run: |
-          mkdir -p /tmp/dl_ep /tmp/clips_out /tmp/short_out /tmp/tg_zips
+          mkdir -p /tmp/dl_ep /tmp/clips_out /tmp/tg_zips
           aria2c \
             --dir=/tmp/dl_ep \
             --seed-time=0 \
@@ -91,8 +74,7 @@ jobs:
             "$SRC_URL"
           ls -lh /tmp/dl_ep
 
-      - name: Extract Clean 1080p Clips Pack
-        if: inputs.output_mode == 'clips_only' || inputs.output_mode == 'both'
+      - name: Extract Clean 1080p Clips by Custom Theme
         env:
           GROQ_API_KEY: ${{ secrets.GROQ_API_KEY }}
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
@@ -103,6 +85,7 @@ jobs:
             echo "No MKV/MP4 file found after download!"
             exit 1
           fi
+          echo "Processing: $MKV_FILE | Theme: $USER_THEME"
           python3 extract_episode_clips.py \
             --mkv "$MKV_FILE" \
             --out /tmp/clips_out \
@@ -110,130 +93,86 @@ jobs:
             --max-clips "${{ inputs.max_clips }}" \
             --clip-dur "${{ inputs.clip_dur }}" \
             --custom-times "${{ inputs.custom_times }}"
+          echo "=== CLIPS GUIDE ==="
           cat /tmp/clips_out/clips_guide.txt
 
-      - name: Auto-Generate 9:16 Viral Phonk Short
-        if: inputs.output_mode == 'auto_short_only' || inputs.output_mode == 'both'
-        env:
-          GROQ_API_KEY: ${{ secrets.GROQ_API_KEY }}
-          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
-          USER_THEME: ${{ inputs.theme }}
-          SAFE_NAME: ${{ steps.meta.outputs.safe_name }}
-        run: |
-          MKV_FILE=$(find /tmp/dl_ep -type f \( -iname "*.mkv" -o -iname "*.mp4" \) | head -n 1)
-          if [ -z "$MKV_FILE" ]; then
-            echo "No MKV/MP4 file found after download!"
-            exit 1
-          fi
-          python3 auto_short_builder.py \
-            --mkv "$MKV_FILE" \
-            --out "/tmp/short_out/${SAFE_NAME}_Short_9x16.mp4" \
-            --theme "$USER_THEME" \
-            --ncs-dir "ncs_tracks" \
-            --ncs-track "${{ inputs.ncs_track }}"
-          ls -lh /tmp/short_out
-
-      - name: Upload Outputs to Telegram Channel
+      - name: Zip & Upload Clips to Telegram Channel
         env:
           TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
           TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
           SAFE_NAME: ${{ steps.meta.outputs.safe_name }}
           USER_THEME: ${{ inputs.theme }}
-          OUT_MODE: ${{ inputs.output_mode }}
         run: |
           if [ -z "$TELEGRAM_BOT_TOKEN" ] || [ -z "$TELEGRAM_CHAT_ID" ]; then
-            echo "[INFO] Telegram secrets not configured — skipping Telegram upload."
+            echo "[INFO] TELEGRAM_BOT_TOKEN or TELEGRAM_CHAT_ID secret not set — skipping Telegram upload."
             exit 0
           fi
           python3 - << 'PYEOF'
           import json, os, subprocess, zipfile
 
-          token = os.environ["TELEGRAM_BOT_TOKEN"]
-          chat_id = os.environ["TELEGRAM_CHAT_ID"]
+          src_dir = "/tmp/clips_out"
+          zip_dir = "/tmp/tg_zips"
+          os.makedirs(zip_dir, exist_ok=True)
           safe_name = os.environ["SAFE_NAME"]
           theme = os.environ["USER_THEME"]
-          mode = os.environ["OUT_MODE"]
+          token = os.environ["TELEGRAM_BOT_TOKEN"]
+          chat_id = os.environ["TELEGRAM_CHAT_ID"]
+          max_bytes = 45 * 1024 * 1024  # Telegram Bot API 50 MB limit safety margin
 
-          def tg_send(method, field, path, caption):
+          all_files = []
+          for root, _, files in os.walk(src_dir):
+              for fn in sorted(files):
+                  full = os.path.join(root, fn)
+                  rel = os.path.relpath(full, src_dir)
+                  all_files.append((full, rel, os.path.getsize(full)))
+
+          # Group files into standalone <=45MB zip packs (easy to unzip on PC or phone)
+          batches = []
+          cur_batch, cur_size = [], 0
+          for full, rel, sz in all_files:
+              if cur_batch and cur_size + sz > max_bytes:
+                  batches.append(cur_batch)
+                  cur_batch, cur_size = [], 0
+              cur_batch.append((full, rel))
+              cur_size += sz
+          if cur_batch:
+              batches.append(cur_batch)
+
+          def tg_send_doc(path, caption):
               out = subprocess.check_output(
                   [
                       "curl", "-sS", "-X", "POST",
-                      f"https://api.telegram.org/bot{token}/{method}",
+                      f"https://api.telegram.org/bot{token}/sendDocument",
                       "-F", f"chat_id={chat_id}",
                       "-F", f"caption={caption}",
-                      "-F", f"{field}=@{path}",
+                      "-F", f"document=@{path}",
                   ],
                   text=True,
               )
               resp = json.loads(out)
               if not resp.get("ok"):
-                  raise RuntimeError(f"Telegram {method} failed: {out}")
-              print(f"[TELEGRAM] Sent {os.path.basename(path)} via {method}")
+                  raise RuntimeError(f"Telegram upload failed for {os.path.basename(path)}: {out}")
+              print(f"[TELEGRAM] Uploaded: {os.path.basename(path)}")
 
-          # 1. Send Auto 9:16 Short directly as playable video
-          short_mp4 = f"/tmp/short_out/{safe_name}_Short_9x16.mp4"
-          short_meta = f"/tmp/short_out/{safe_name}_Short_9x16_info.json"
-          if mode in ("auto_short_only", "both") and os.path.exists(short_mp4):
-              bgm = "NCS Phonk"
-              hook = safe_name
-              if os.path.exists(short_meta):
-                  info = json.load(open(short_meta, encoding="utf-8"))
-                  bgm = info.get("bgm", bgm)
-                  hook = info.get("title_hook", hook)
-              cap = (
-                  f"🔥 AUTO 9:16 SHORT READY!\n"
-                  f"Title: {hook} | {safe_name} #shorts\n"
-                  f"Music: {bgm}\n"
-                  f"Theme: {theme}"
-              )
-              tg_send("sendVideo", "video", short_mp4, cap)
+          guide_path = os.path.join(src_dir, "clips_guide.txt")
+          if os.path.exists(guide_path):
+              tg_send_doc(guide_path, f"🎬 {safe_name}\nTheme: {theme}\nClips Guide & CapCut Timestamps")
 
-          # 2. Send Clips Pack ZIP(s) <= 45 MB + clips_guide.txt
-          src_dir = "/tmp/clips_out"
-          if mode in ("clips_only", "both") and os.path.isdir(src_dir) and os.listdir(src_dir):
-              guide_path = os.path.join(src_dir, "clips_guide.txt")
-              if os.path.exists(guide_path):
-                  tg_send("sendDocument", "document", guide_path, f"🎬 {safe_name} | Clips Guide & CapCut Timestamps")
-
-              max_bytes = 45 * 1024 * 1024
-              all_files = []
-              for root, _, files in os.walk(src_dir):
-                  for fn in sorted(files):
-                      full = os.path.join(root, fn)
-                      all_files.append((full, os.path.relpath(full, src_dir), os.path.getsize(full)))
-
-              batches, cur_b, cur_s = [], [], 0
-              for full, rel, sz in all_files:
-                  if cur_b and cur_s + sz > max_bytes:
-                      batches.append(cur_b)
-                      cur_b, cur_s = [], 0
-                  cur_b.append((full, rel))
-                  cur_s += sz
-              if cur_b:
-                  batches.append(cur_b)
-
-              for idx, batch in enumerate(batches, start=1):
-                  zname = f"{safe_name}.zip" if len(batches) == 1 else f"{safe_name}_Part{idx}of{len(batches)}.zip"
-                  zpath = os.path.join("/tmp/tg_zips", zname)
-                  with zipfile.ZipFile(zpath, "w", compression=zipfile.ZIP_STORED) as zf:
-                      for full, rel in batch:
-                          zf.write(full, arcname=rel)
-                  mb = os.path.getsize(zpath) / (1024 * 1024)
-                  tg_send("sendDocument", "document", zpath, f"📦 {zname} ({mb:.1f} MB)")
+          total_parts = len(batches)
+          for idx, batch in enumerate(batches, start=1):
+              zname = f"{safe_name}.zip" if total_parts == 1 else f"{safe_name}_Part{idx}of{total_parts}.zip"
+              zpath = os.path.join(zip_dir, zname)
+              with zipfile.ZipFile(zpath, "w", compression=zipfile.ZIP_STORED) as zf:
+                  for full, rel in batch:
+                      zf.write(full, arcname=rel)
+              size_mb = os.path.getsize(zpath) / (1024 * 1024)
+              cap = f"📦 {zname} ({size_mb:.1f} MB) | Theme: {theme}"
+              tg_send_doc(zpath, cap)
           PYEOF
 
-      - name: Upload Clips Pack Artifact
-        if: inputs.output_mode == 'clips_only' || inputs.output_mode == 'both'
+      - name: Upload Clean Clips Pack Artifact
         uses: actions/upload-artifact@v4
         with:
-          name: ${{ steps.meta.outputs.safe_name }}_Clips
+          name: ${{ steps.meta.outputs.safe_name }}
           path: /tmp/clips_out
-          retention-days: 7
-
-      - name: Upload Auto 9:16 Short Artifact
-        if: inputs.output_mode == 'auto_short_only' || inputs.output_mode == 'both'
-        uses: actions/upload-artifact@v4
-        with:
-          name: ${{ steps.meta.outputs.safe_name }}_Short_9x16
-          path: /tmp/short_out
           retention-days: 7
