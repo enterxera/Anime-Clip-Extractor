@@ -73,7 +73,7 @@ jobs:
           sudo apt-get update -qq
           sudo apt-get install -y -qq ffmpeg aria2
           if [ "${{ inputs.output_mode }}" != "clips_only" ]; then
-            pip install -q pillow librosa soundfile numpy
+            pip install -q pillow librosa soundfile numpy yt-dlp
           fi
 
       - name: Download Episode via aria2c
@@ -184,7 +184,8 @@ jobs:
                   f"🔥 AUTO 9:16 SHORT READY!\n"
                   f"Title: {hook} | {safe_name} #shorts\n"
                   f"Music: {bgm}\n"
-                  f"Theme: {theme}"
+                  + (f"Credit: {info.get('ncs_credit', '')}\n" if info.get("ncs_credit") else "")
+                  + f"Theme: {theme}"
               )
               tg_send("sendVideo", "video", short_mp4, cap)
 
