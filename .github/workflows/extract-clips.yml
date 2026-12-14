@@ -13,7 +13,7 @@ on:
         default: "badass moments, epic fights, and best reactions"
         type: string
       pack_name:
-        description: "Output Artifact Name (e.g. Dragon_Ball_Super_Beerus_Ep10)"
+        description: "Output Pack Name (e.g. Dragon_Ball_Super_Beerus_Ep10)"
         required: false
         default: "Anime_Edit_Clips"
         type: string
@@ -42,7 +42,7 @@ jobs:
       - name: Checkout Repo
         uses: actions/checkout@v4
 
-      - name: Sanitize Artifact Name
+      - name: Sanitize Pack Name
         id: meta
         env:
           RAW_NAME: ${{ inputs.pack_name }}
@@ -52,7 +52,7 @@ jobs:
             SAFE_NAME="Anime_Edit_Clips"
           fi
           echo "safe_name=$SAFE_NAME" >> "$GITHUB_OUTPUT"
-          echo "Artifact name: $SAFE_NAME"
+          echo "Pack name: $SAFE_NAME"
 
       - name: Install FFmpeg & aria2
         run: |
@@ -63,7 +63,7 @@ jobs:
         env:
           SRC_URL: ${{ inputs.magnet_or_url }}
         run: |
-          mkdir -p /tmp/dl_ep /tmp/clips_out
+          mkdir -p /tmp/dl_ep /tmp/clips_out /tmp/tg_zips
           aria2c \
             --dir=/tmp/dl_ep \
             --seed-time=0 \
@@ -95,6 +95,80 @@ jobs:
             --custom-times "${{ inputs.custom_times }}"
           echo "=== CLIPS GUIDE ==="
           cat /tmp/clips_out/clips_guide.txt
+
+      - name: Zip & Upload Clips to Telegram Channel
+        env:
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+          SAFE_NAME: ${{ steps.meta.outputs.safe_name }}
+          USER_THEME: ${{ inputs.theme }}
+        run: |
+          if [ -z "$TELEGRAM_BOT_TOKEN" ] || [ -z "$TELEGRAM_CHAT_ID" ]; then
+            echo "[INFO] TELEGRAM_BOT_TOKEN or TELEGRAM_CHAT_ID secret not set — skipping Telegram upload."
+            exit 0
+          fi
+          python3 - << 'PYEOF'
+          import json, os, subprocess, zipfile
+
+          src_dir = "/tmp/clips_out"
+          zip_dir = "/tmp/tg_zips"
+          os.makedirs(zip_dir, exist_ok=True)
+          safe_name = os.environ["SAFE_NAME"]
+          theme = os.environ["USER_THEME"]
+          token = os.environ["TELEGRAM_BOT_TOKEN"]
+          chat_id = os.environ["TELEGRAM_CHAT_ID"]
+          max_bytes = 45 * 1024 * 1024  # Telegram Bot API 50 MB limit safety margin
+
+          all_files = []
+          for root, _, files in os.walk(src_dir):
+              for fn in sorted(files):
+                  full = os.path.join(root, fn)
+                  rel = os.path.relpath(full, src_dir)
+                  all_files.append((full, rel, os.path.getsize(full)))
+
+          # Group files into standalone <=45MB zip packs (easy to unzip on PC or phone)
+          batches = []
+          cur_batch, cur_size = [], 0
+          for full, rel, sz in all_files:
+              if cur_batch and cur_size + sz > max_bytes:
+                  batches.append(cur_batch)
+                  cur_batch, cur_size = [], 0
+              cur_batch.append((full, rel))
+              cur_size += sz
+          if cur_batch:
+              batches.append(cur_batch)
+
+          def tg_send_doc(path, caption):
+              out = subprocess.check_output(
+                  [
+                      "curl", "-sS", "-X", "POST",
+                      f"https://api.telegram.org/bot{token}/sendDocument",
+                      "-F", f"chat_id={chat_id}",
+                      "-F", f"caption={caption}",
+                      "-F", f"document=@{path}",
+                  ],
+                  text=True,
+              )
+              resp = json.loads(out)
+              if not resp.get("ok"):
+                  raise RuntimeError(f"Telegram upload failed for {os.path.basename(path)}: {out}")
+              print(f"[TELEGRAM] Uploaded: {os.path.basename(path)}")
+
+          guide_path = os.path.join(src_dir, "clips_guide.txt")
+          if os.path.exists(guide_path):
+              tg_send_doc(guide_path, f"🎬 {safe_name}\nTheme: {theme}\nClips Guide & CapCut Timestamps")
+
+          total_parts = len(batches)
+          for idx, batch in enumerate(batches, start=1):
+              zname = f"{safe_name}.zip" if total_parts == 1 else f"{safe_name}_Part{idx}of{total_parts}.zip"
+              zpath = os.path.join(zip_dir, zname)
+              with zipfile.ZipFile(zpath, "w", compression=zipfile.ZIP_STORED) as zf:
+                  for full, rel in batch:
+                      zf.write(full, arcname=rel)
+              size_mb = os.path.getsize(zpath) / (1024 * 1024)
+              cap = f"📦 {zname} ({size_mb:.1f} MB) | Theme: {theme}"
+              tg_send_doc(zpath, cap)
+          PYEOF
 
       - name: Upload Clean Clips Pack Artifact
         uses: actions/upload-artifact@v4
