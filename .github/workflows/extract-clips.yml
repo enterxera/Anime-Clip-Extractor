@@ -1,0 +1,92 @@
+name: Extract Clean Anime Clips (AI Theme)
+
+on:
+  workflow_dispatch:
+    inputs:
+      magnet_or_url:
+        description: "Nyaa / SubsPlease Magnet Link or Direct .torrent / .mkv URL"
+        required: true
+        type: string
+      theme:
+        description: "Type ANY theme you want (e.g. 'comedy funny moments', 'badass fight + power-up', 'sad romance', 'super hype plot twists')"
+        required: true
+        default: "badass moments, epic fights, and best reactions"
+        type: string
+      pack_name:
+        description: "Output Artifact Name (e.g. Black_Clover_S2_Ep11_Clips)"
+        required: false
+        default: "Anime_Edit_Clips"
+        type: string
+      max_clips:
+        description: "Number of clips to extract (default 14)"
+        required: false
+        default: "14"
+        type: string
+      clip_dur:
+        description: "Default seconds per clip (default 5.5)"
+        required: false
+        default: "5.5"
+        type: string
+      custom_times:
+        description: "Optional exact timestamps to always include (e.g. 04:15, 11:30)"
+        required: false
+        default: ""
+        type: string
+
+jobs:
+  extract-clips:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+
+    steps:
+      - name: Checkout Repo
+        uses: actions/checkout@v4
+
+      - name: Install FFmpeg & aria2
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq ffmpeg aria2
+
+      - name: Download Episode via aria2c
+        env:
+          SRC_URL: ${{ inputs.magnet_or_url }}
+        run: |
+          mkdir -p /tmp/dl_ep /tmp/clips_out
+          aria2c \
+            --dir=/tmp/dl_ep \
+            --seed-time=0 \
+            --bt-stop-timeout=180 \
+            --max-connection-per-server=8 \
+            --split=8 \
+            --summary-interval=10 \
+            "$SRC_URL"
+          ls -lh /tmp/dl_ep
+
+      - name: Extract Clean 1080p Clips by Custom Theme
+        env:
+          GROQ_API_KEY: ${{ secrets.GROQ_API_KEY }}
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          USER_THEME: ${{ inputs.theme }}
+        run: |
+          MKV_FILE=$(find /tmp/dl_ep -type f \( -iname "*.mkv" -o -iname "*.mp4" \) | head -n 1)
+          if [ -z "$MKV_FILE" ]; then
+            echo "No MKV/MP4 file found after download!"
+            exit 1
+          fi
+          echo "Processing: $MKV_FILE | Theme: $USER_THEME"
+          python3 extract_episode_clips.py \
+            --mkv "$MKV_FILE" \
+            --out /tmp/clips_out \
+            --theme "$USER_THEME" \
+            --max-clips "${{ inputs.max_clips }}" \
+            --clip-dur "${{ inputs.clip_dur }}" \
+            --custom-times "${{ inputs.custom_times }}"
+          echo "=== CLIPS GUIDE ==="
+          cat /tmp/clips_out/clips_guide.txt
+
+      - name: Upload Clean Clips Pack Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ inputs.pack_name }}
+          path: /tmp/clips_out
+          retention-days: 7
