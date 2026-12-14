@@ -35,18 +35,9 @@ def get_duration(mkv: str) -> float:
     return float(out)
 
 
-def extract_eng_srt(mkv: str, srt_out: str) -> list[dict]:
-    try:
-        run_cmd(["ffmpeg", "-y", "-i", mkv, "-map", "0:s:0", srt_out], capture=True)
-    except RuntimeError:
-        print("[WARN] No embedded subtitle track found.")
-        return []
-
-    with open(srt_out, "r", encoding="utf-8", errors="ignore") as f:
-        raw = f.read()
-
+def parse_srt_text(raw: str) -> list[dict]:
     cues: list[dict] = []
-    blocks = re.split(r"\r?\n\r?\n", raw.strip())
+    blocks = re.split(r"\r?\n\r?\n", (raw or "").strip())
     ts_re = re.compile(
         r"(\d+):(\d+):(\d+)[,.](\d+)\s*-->\s*(\d+):(\d+):(\d+)[,.](\d+)"
     )
@@ -67,9 +58,72 @@ def extract_eng_srt(mkv: str, srt_out: str) -> list[dict]:
     return cues
 
 
+def extract_eng_srt(mkv: str, srt_out: str) -> list[dict]:
+    try:
+        run_cmd(["ffmpeg", "-y", "-i", mkv, "-map", "0:s:0", srt_out], capture=True)
+    except RuntimeError:
+        print("[WARN] No embedded subtitle track found.")
+        return []
+
+    with open(srt_out, "r", encoding="utf-8", errors="ignore") as f:
+        raw = f.read()
+    return parse_srt_text(raw)
+
+
 def fmt_ts(sec: float) -> str:
     m, s = divmod(int(max(0, sec)), 60)
     return f"{m:02d}:{s:02d}"
+
+
+def fmt_capcut_ts(sec: float, fps: int = 30) -> str:
+    """Format seconds as CapCut PC MM:SS:FF (default 30fps)."""
+    sec = max(0.0, float(sec))
+    total_frames = int(round(sec * fps))
+    frames = total_frames % fps
+    total_sec = total_frames // fps
+    mins, secs = divmod(total_sec, 60)
+    return f"{mins:02d}:{secs:02d}:{frames:02d}"
+
+
+def fmt_srt_ts(sec: float) -> str:
+    sec = max(0.0, float(sec))
+    total_ms = int(round(sec * 1000))
+    ms = total_ms % 1000
+    total_sec = total_ms // 1000
+    h, rem = divmod(total_sec, 3600)
+    m, s = divmod(rem, 60)
+    return f"{h:02d}:{m:02d}:{s:02d},{ms:03d}"
+
+
+def get_clip_subtitles(cues: list[dict], clip_start: float, clip_dur: float) -> list[dict]:
+    """Return subtitle cues overlapping [clip_start, clip_start + clip_dur] with clip-relative timestamps."""
+    clip_end = clip_start + clip_dur
+    matched: list[dict] = []
+    for c in cues:
+        if c["end"] <= clip_start + 0.05 or c["start"] >= clip_end - 0.05:
+            continue
+        rel_start = max(0.0, c["start"] - clip_start)
+        rel_end = min(clip_dur, c["end"] - clip_start)
+        if rel_end - rel_start < 0.05:
+            continue
+        matched.append({
+            "rel_start": round(rel_start, 3),
+            "rel_end": round(rel_end, 3),
+            "ep_start": c["start"],
+            "ep_end": c["end"],
+            "text": c["text"],
+        })
+    return matched
+
+
+def write_clip_srt(clip_subs: list[dict], srt_path: str) -> None:
+    blocks: list[str] = []
+    for idx, s in enumerate(clip_subs, start=1):
+        blocks.append(
+            f"{idx}\n{fmt_srt_ts(s['rel_start'])} --> {fmt_srt_ts(s['rel_end'])}\n{s['text']}"
+        )
+    with open(srt_path, "w", encoding="utf-8") as f:
+        f.write("\n\n".join(blocks) + ("\n" if blocks else ""))
 
 
 def parse_ai_clips_json(text: str, safe_start: float, safe_end: float, default_dur: float) -> list[dict]:
@@ -288,6 +342,9 @@ def main():
         sys.exit(1)
 
     os.makedirs(args.out, exist_ok=True)
+    subs_dir = os.path.join(args.out, "clip_subtitles")
+    os.makedirs(subs_dir, exist_ok=True)
+
     dur = get_duration(args.mkv)
     safe_start = min(115.0, max(10.0, dur * 0.08))
     safe_end = max(safe_start + 60.0, dur - min(115.0, dur * 0.08))
@@ -310,15 +367,19 @@ def main():
 
     selected.sort(key=lambda x: x["start"])
 
-    log_lines = [f"Source: {os.path.basename(args.mkv)} ({fmt_ts(dur)}) | Theme: {args.theme}\n"]
-    print(f"\nExporting {len(selected)} clean 1080p subtitle-free clips...\n")
+    log_lines = [
+        f"Source: {os.path.basename(args.mkv)} ({fmt_ts(dur)}) | Theme: {args.theme}",
+        "Timestamps inside each clip are relative to clip start (00:00:00 = start of that clip, CapCut 30fps MM:SS:FF).\n",
+    ]
+    print(f"\nExporting {len(selected)} clean 1080p subtitle-free clips + per-clip timestamps...\n")
 
     for i, item in enumerate(selected, start=1):
         ts = max(0.0, min(dur - 2.0, item["start"]))
         cdur = item["dur"]
         tag = item["tag"]
         reason = item["reason"]
-        out_mp4 = os.path.join(args.out, f"clip_{i:02d}_{tag.lower()}_{fmt_ts(ts).replace(':', 'm')}s.mp4")
+        base_name = f"clip_{i:02d}_{tag.lower()}_{fmt_ts(ts).replace(':', 'm')}s"
+        out_mp4 = os.path.join(args.out, f"{base_name}.mp4")
         print(f"  [{i:02d}/{len(selected)}] {fmt_ts(ts)} ({cdur:.1f}s | {tag}) -> {reason[:70]}")
         run_cmd(
             [
@@ -335,13 +396,26 @@ def main():
             ],
             capture=True,
         )
-        log_lines.append(f"clip_{i:02d} | {fmt_ts(ts)} ({cdur:.1f}s) | {tag:10s} | {reason}")
+
+        clip_subs = get_clip_subtitles(cues, ts, cdur)
+        if clip_subs:
+            write_clip_srt(clip_subs, os.path.join(subs_dir, f"{base_name}.srt"))
+
+        log_lines.append(f"=== {base_name}.mp4 | Episode {fmt_ts(ts)} ({cdur:.1f}s) | {tag} ===")
+        if clip_subs:
+            for s in clip_subs:
+                log_lines.append(
+                    f"  [{fmt_capcut_ts(s['rel_start'])} -> {fmt_capcut_ts(s['rel_end'])}] ({s['rel_start']:.2f}s - {s['rel_end']:.2f}s) {s['text']}"
+                )
+        else:
+            log_lines.append(f"  [No dialogue / pure action] ({reason})")
+        log_lines.append("")
 
     summary_txt = os.path.join(args.out, "clips_guide.txt")
     with open(summary_txt, "w", encoding="utf-8") as f:
         f.write("\n".join(log_lines) + "\n")
 
-    print(f"\nDONE! {len(selected)} clean clips saved to: {args.out}")
+    print(f"\nDONE! {len(selected)} clean clips + per-clip subtitles saved to: {args.out}")
 
 
 if __name__ == "__main__":
